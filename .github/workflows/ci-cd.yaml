@@ -1,0 +1,117 @@
+name: Frontend CI/CD
+
+on:
+  push:
+    branches:
+      - develop
+      - staging
+      - main
+      - prod
+
+permissions:
+  contents: read
+
+jobs:
+  detect-env:
+    name: Detect Target Environment
+    runs-on: ubuntu-latest
+    outputs:
+      env_name: ${{ steps.set-env.outputs.env_name }}
+    steps:
+      - name: Map branch to GitHub Environment
+        id: set-env
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          case "$BRANCH_NAME" in
+            develop|staging)
+              echo "env_name=Staging" >> "$GITHUB_OUTPUT"
+              ;;
+            main|prod)
+              echo "env_name=Production" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported branch: $BRANCH_NAME"
+              exit 1
+              ;;
+          esac
+
+  build-and-push:
+    name: Build, Push & Update GitOps
+    needs: detect-env
+    runs-on: ubuntu-latest
+    environment: ${{ needs.detect-env.outputs.env_name }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Generate immutable image tag
+        id: meta
+        env:
+          TAG_PREFIX: ${{ vars.TAG_PREFIX }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${FULL_SHA:0:7}"
+          echo "image_tag=${TAG_PREFIX}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Generated tag: ${TAG_PREFIX}-${SHORT_SHA}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ vars.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          build-args: |
+            NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL }}
+            NEXT_PUBLIC_SITE_NAME=${{ vars.NEXT_PUBLIC_SITE_NAME }}
+          tags: |
+            ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}:${{ steps.meta.outputs.image_tag }}
+            ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}:${{ vars.TAG_PREFIX }}-latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=frontend-${{ vars.TAG_PREFIX }}
+          cache-to: type=gha,mode=max,scope=frontend-${{ vars.TAG_PREFIX }}
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.GITOPS_REPO }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          ref: main
+          path: gitops-repo
+
+      - name: Update image tag and push to GitOps repository
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+          VALUES_FILE: ${{ vars.GITOPS_VALUES_FILE }}
+          TARGET_ENV: ${{ needs.detect-env.outputs.env_name }}
+        run: |
+          cd gitops-repo
+
+          yq -i '.image.tag = strenv(IMAGE_TAG)' "$VALUES_FILE"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet "$VALUES_FILE"; then
+            echo "No tag change detected in $VALUES_FILE; skipping commit."
+            exit 0
+          fi
+
+          git add "$VALUES_FILE"
+          git commit -m "chore(${TARGET_ENV}): update ecommerce-frontend image to ${IMAGE_TAG}"
+          git pull --rebase origin main
+          git push origin main
