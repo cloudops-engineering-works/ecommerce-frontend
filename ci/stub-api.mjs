@@ -3,7 +3,8 @@
 // With Cache Components, `next build` prerenders pages and runs the `use cache`
 // functions that call the Shop API. The image build has no backend to talk to,
 // so this server answers the few operations the build makes with minimal data.
-// Real data replaces it after deploy (see the /api/revalidate endpoint).
+// Each container replaces it with real data when it starts (docker/start.mjs
+// calls the /api/revalidate endpoint).
 //
 // Unknown operations return a GraphQL error on purpose, so that a new API
 // dependency fails the build loudly instead of being baked in silently.
