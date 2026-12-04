@@ -77,6 +77,14 @@ jobs:
     needs: [verify, detect-env]
     runs-on: ubuntu-latest
     environment: ${{ needs.detect-env.outputs.env_name }}
+    # One deploy per environment at a time. The group is the environment, not
+    # the branch: develop and staging both deploy to Staging, so two runs from
+    # those branches could otherwise finish out of order and leave the older
+    # image tag in the GitOps repo. Queued runs wait instead of being
+    # cancelled, and only the newest waiting run is kept.
+    concurrency:
+      group: frontend-deploy-${{ needs.detect-env.outputs.env_name }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
