@@ -1,7 +1,8 @@
 import type {Metadata, Viewport} from "next";
 import {locale as rootLocale} from "next/root-params";
 import {hasLocale, NextIntlClientProvider} from "next-intl";
-import {Geist, Geist_Mono} from "next/font/google";
+import {GeistSans} from "geist/font/sans";
+import {GeistMono} from "geist/font/mono";
 import {getMessages, getTranslations, setRequestLocale} from "next-intl/server";
 import {notFound} from "next/navigation";
 import {routing} from "@/platform/i18n/routing";
@@ -13,15 +14,11 @@ import {Footer} from "@/site/footer";
 import {ThemeProvider} from "@/site/providers/theme-provider";
 import {SITE_NAME, SITE_URL} from "@/config/metadata";
 
-const geistSans = Geist({
-    variable: "--font-geist-sans",
-    subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-    variable: "--font-geist-mono",
-    subsets: ["latin"],
-});
+// Geist is served from the geist npm package instead of Google Fonts, so the
+// build does not need internet access to fonts.googleapis.com. The packages
+// set the same CSS variables (--font-geist-sans, --font-geist-mono).
+const geistSans = GeistSans;
+const geistMono = GeistMono;
 
 export function generateStaticParams() {
     return routing.locales.map((locale) => ({locale}));
