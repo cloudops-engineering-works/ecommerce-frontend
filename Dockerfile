@@ -31,6 +31,10 @@ COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
 
+# Entrypoint that starts server.js and refreshes the caches built from the
+# stub API, once per container (see docker/start.mjs)
+COPY --chown=node:node docker/start.mjs ./start.mjs
+
 USER node
 EXPOSE 3001
-CMD ["node", "server.js"]
+CMD ["node", "start.mjs"]
