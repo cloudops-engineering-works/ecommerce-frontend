@@ -198,5 +198,18 @@ jobs:
 
           git add "$VALUES_FILE"
           git commit -m "chore(${TARGET_ENV}): update ecommerce-frontend image to ${IMAGE_TAG}"
-          git pull --rebase origin main
-          git push origin main
+
+          # The backend pipeline pushes to the same repository, so another
+          # commit can land between our pull and our push. Rebase onto it and
+          # try again, waiting a little longer each time.
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin main; then
+              echo "Updated $VALUES_FILE to $IMAGE_TAG"
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Push attempt $attempt failed; retrying in $((attempt * 5))s"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push to the GitOps repository after 5 attempts"
+          exit 1
