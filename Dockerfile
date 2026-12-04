@@ -13,8 +13,12 @@ COPY . .
 # build arguments. The pipeline passes them from the GitHub Environment.
 ARG NEXT_PUBLIC_SITE_URL
 ARG NEXT_PUBLIC_SITE_NAME
+# Where the backend serves product images, if not on the storefront's own
+# domain. Read by next.config.ts, which is also fixed at build time.
+ARG VENDURE_ASSET_URL
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL \
-    NEXT_PUBLIC_SITE_NAME=$NEXT_PUBLIC_SITE_NAME
+    NEXT_PUBLIC_SITE_NAME=$NEXT_PUBLIC_SITE_NAME \
+    VENDURE_ASSET_URL=$VENDURE_ASSET_URL
 
 RUN sh ci/build.sh
 
