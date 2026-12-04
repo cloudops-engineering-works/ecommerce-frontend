@@ -84,6 +84,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Check environment settings
+        env:
+          TARGET_ENV: ${{ needs.detect-env.outputs.env_name }}
+          REGISTRY: ${{ vars.REGISTRY }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          TAG_PREFIX: ${{ vars.TAG_PREFIX }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+          GITOPS_REPO: ${{ vars.GITOPS_REPO }}
+          GITOPS_VALUES_FILE: ${{ vars.GITOPS_VALUES_FILE }}
+          GITOPS_TOKEN_SET: ${{ secrets.GITOPS_TOKEN != '' }}
+        run: |
+          # Fail before anything is built if the GitHub Environment is missing
+          # a setting, instead of after the image has already been pushed
+          missing=""
+          for name in REGISTRY IMAGE_NAME TAG_PREFIX NEXT_PUBLIC_SITE_URL GITOPS_REPO GITOPS_VALUES_FILE; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ "$GITOPS_TOKEN_SET" != "true" ]; then
+            missing="$missing GITOPS_TOKEN(secret)"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error::Missing in the '$TARGET_ENV' GitHub Environment:$missing"
+            exit 1
+          fi
+
+          # Docker tags may only contain letters, digits, '_', '.' and '-',
+          # and cannot start with '.' or '-'
+          if ! [[ "$TAG_PREFIX" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+            echo "::error::TAG_PREFIX '$TAG_PREFIX' cannot be used in a Docker image tag"
+            exit 1
+          fi
+
+          # Image names must be lowercase (GHCR rejects capital letters)
+          if [[ "$IMAGE_NAME" =~ [A-Z] ]]; then
+            echo "::error::IMAGE_NAME '$IMAGE_NAME' must be lowercase"
+            exit 1
+          fi
+
       - name: Generate immutable image tag
         id: meta
         env:
