@@ -1,6 +1,14 @@
 node_modules
 .next
 .git
+.github
 .env
 .env.*
+!.env.example
+coverage
 *.log
+*.pem
+*.key
+*.crt
+.aws
+.ssh

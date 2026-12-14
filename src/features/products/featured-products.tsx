@@ -23,7 +23,7 @@ function getAssetOrigin(preview?: string) {
 
 async function getFeaturedCollectionProducts(currencyCode: string) {
     'use cache'
-    cacheLife('days')
+    cacheLife('hours')
 
     const locale = await getRouteLocale();
     cacheTag(`featured-${locale}-${currencyCode}`);
