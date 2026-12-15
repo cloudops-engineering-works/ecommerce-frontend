@@ -46,4 +46,4 @@ createServer((req, res) => {
                 : {errors: [{message: `stub-api: no handler for operation "${operation}"`}]},
         ));
     });
-}).listen(PORT, () => console.log(`stub-api listening on port ${PORT}`));
+}).listen(PORT, '127.0.0.1', () => console.log(`stub-api listening on port ${PORT}`));

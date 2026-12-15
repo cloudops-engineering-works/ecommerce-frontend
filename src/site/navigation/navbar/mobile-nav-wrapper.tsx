@@ -5,7 +5,7 @@ import {MobileNav} from '@/site/navigation/navbar/mobile-nav';
 
 export async function MobileNavWrapper() {
     "use cache";
-    cacheLife('days');
+    cacheLife('hours');
 
     const locale = await getRouteLocale();
     cacheTag(`mobile-nav-${locale}`);

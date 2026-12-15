@@ -4,7 +4,7 @@ import {GetTopCollectionsQuery} from './graphql';
 
 export async function getTopCollections(locale: string) {
     'use cache';
-    cacheLife('days');
+    cacheLife('hours');
     cacheTag(`collections-${locale}`);
 
     const result = await query(GetTopCollectionsQuery, undefined, {languageCode: locale});

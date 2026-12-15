@@ -10,7 +10,7 @@ import {NavbarLink} from '@/site/navigation/navbar/navbar-link';
 
 export async function NavbarCollections() {
     "use cache";
-    cacheLife('days');
+    cacheLife('hours');
 
     const locale = await getRouteLocale();
     cacheTag(`navbar-collections-${locale}`);
