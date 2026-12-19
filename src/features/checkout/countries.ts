@@ -4,7 +4,7 @@ import {GetAvailableCountriesQuery} from './graphql';
 
 export async function getAvailableCountriesCached(locale: string) {
     'use cache';
-    cacheLife('max');
+    cacheLife('hours');
     cacheTag(`countries-${locale}`);
 
     const result = await query(GetAvailableCountriesQuery, undefined, {languageCode: locale});

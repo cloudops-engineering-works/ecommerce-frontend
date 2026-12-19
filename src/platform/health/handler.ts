@@ -1,22 +1,65 @@
-import {connection} from 'next/server';
+import {connection, NextResponse} from 'next/server';
 
-/**
- * Health endpoint for the Kubernetes liveness and readiness probes, served at
- * /api/health (src/app/api/health/route.ts only re-exports it, like every
- * route file in src/app).
- *
- * It only shows that the Next.js server is up and handling requests. It does
- * not call the Vendure backend on purpose: if the backend is down, restarting
- * healthy frontend pods would not help. /api is outside the locale proxy, so
- * probes get a direct 200 instead of the 307 redirect that `/` returns.
- */
-export async function GET() {
-    // Run on every request instead of being prerendered at build time, so a
-    // 200 means the server really handled the request
+import {
+    getVendureApiUrl,
+    getVendureChannelToken,
+} from '@/platform/vendure/runtime-config';
+
+const headers = {
+    'Cache-Control': 'no-store',
+};
+
+export async function liveness() {
     await connection();
-
-    return Response.json(
+    return NextResponse.json(
         {status: 'ok'},
-        {headers: {'Cache-Control': 'no-store'}},
+        {headers},
     );
 }
+
+export async function readiness() {
+    await connection();
+    try {
+        const response = await fetch(
+            getVendureApiUrl(),
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    [process.env.VENDURE_CHANNEL_TOKEN_HEADER ||
+                        'vendure-token']: getVendureChannelToken(),
+                },
+                body: JSON.stringify({
+                    query: '{ activeChannel { code } }',
+                }),
+                cache: 'no-store',
+                signal: AbortSignal.timeout(3000),
+            },
+        );
+
+        if (!response.ok) {
+            throw new Error('Backend unavailable');
+        }
+
+        const result = await response.json();
+
+        if (
+            result.errors?.length ||
+            !result.data?.activeChannel?.code
+        ) {
+            throw new Error('Invalid backend response');
+        }
+
+        return NextResponse.json(
+            {status: 'ok'},
+            {headers},
+        );
+    } catch {
+        return NextResponse.json(
+            {status: 'unavailable'},
+            {status: 503, headers},
+        );
+    }
+}
+
+export const GET = liveness;

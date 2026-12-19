@@ -1,0 +1,392 @@
+name: Frontend CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - prod
+      - staging
+      - develop
+      - 'feature/**'
+
+  pull_request:
+    branches:
+      - main
+      - prod
+      - staging
+      - develop
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  LOCAL_IMAGE: ecommerce-frontend:local
+
+jobs:
+  detect-environment:
+    runs-on: ubuntu-latest
+
+    outputs:
+      environment: ${{ steps.detect.outputs.environment }}
+      deploy: ${{ steps.detect.outputs.deploy }}
+
+    steps:
+      - name: Detect deployment environment
+        id: detect
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          ENVIRONMENT=""
+          DEPLOY=false
+
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            case "$GITHUB_REF" in
+              refs/heads/develop|refs/heads/staging)
+                ENVIRONMENT=staging
+                DEPLOY=true
+                ;;
+              refs/heads/main|refs/heads/prod)
+                ENVIRONMENT=production
+                DEPLOY=true
+                ;;
+            esac
+          fi
+
+          echo "environment=$ENVIRONMENT" >> "$GITHUB_OUTPUT"
+          echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: Validate frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate upgrade metadata
+        run: npm run upgrade:validate
+
+      - name: Run tests
+        run: npm test
+
+      - name: Run lint
+        run: npm run lint
+
+      - name: Validate TypeScript
+        run: npm run check-types
+
+      - name: Validate build script
+        run: sh -n ci/build.sh
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  image:
+    name: Build and validate image
+    runs-on: ubuntu-latest
+    needs:
+      - detect-environment
+      - ci
+
+    timeout-minutes: 30
+
+    environment:
+      name: ${{ needs.detect-environment.outputs.environment || 'ci' }}
+
+    env:
+      SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+      SITE_NAME: ${{ vars.NEXT_PUBLIC_SITE_NAME }}
+      DEPLOY: ${{ needs.detect-environment.outputs.deploy }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate build configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [[ "$DEPLOY" == "true" ]]; then
+            : "${SITE_URL:?Missing NEXT_PUBLIC_SITE_URL}"
+            : "${SITE_NAME:?Missing NEXT_PUBLIC_SITE_NAME}"
+          fi
+
+          echo "BUILD_SITE_URL=${SITE_URL:-http://localhost:3001}" >> "$GITHUB_ENV"
+          echo "BUILD_SITE_NAME=${SITE_NAME:-Ecommerce Store}" >> "$GITHUB_ENV"
+
+      - name: Configure Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ env.LOCAL_IMAGE }}
+          build-args: |
+            NEXT_PUBLIC_SITE_URL=${{ env.BUILD_SITE_URL }}
+            NEXT_PUBLIC_SITE_NAME=${{ env.BUILD_SITE_NAME }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Test container liveness
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          trap 'docker logs frontend-ci 2>&1 || true' ERR
+
+          docker run -d \
+            --name frontend-ci \
+            -p 127.0.0.1:3001:3001 \
+            -e HOSTNAME=0.0.0.0 \
+            -e PORT=3001 \
+            -e VENDURE_SHOP_API_URL=http://127.0.0.1:4000/shop-api \
+            -e REVALIDATION_SECRET=ci-only \
+            "$LOCAL_IMAGE"
+
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --retry 30 \
+            --retry-delay 2 \
+            --retry-all-errors \
+            --connect-timeout 3 \
+            --max-time 5 \
+            http://127.0.0.1:3001/api/health/live
+
+          echo
+
+          STATUS=$(curl \
+            --silent \
+            --show-error \
+            --max-time 10 \
+            --output /tmp/frontend-readiness.json \
+            --write-out '%{http_code}' \
+            http://127.0.0.1:3001/api/health/ready)
+
+          cat /tmp/frontend-readiness.json
+          echo
+
+          test "$STATUS" = "503"
+
+          echo "[PASS] Frontend liveness and readiness checks"
+      - name: Test readiness without backend
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          STATUS=$(curl -sS \
+            -o /dev/null \
+            -w '%{http_code}' \
+            http://127.0.0.1:3001/api/health/ready)
+
+          test "$STATUS" = "503"
+
+      - name: Container logs
+        if: failure()
+        run: docker logs frontend-ci || true
+
+      - name: Cleanup test container
+        if: always()
+        run: docker rm -f frontend-ci || true
+
+      - name: Export validated image
+        if: needs.detect-environment.outputs.deploy == 'true'
+        run: |
+          docker save "$LOCAL_IMAGE" | gzip > frontend-image.tar.gz
+
+      - name: Upload validated image
+        if: needs.detect-environment.outputs.deploy == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-image
+          path: frontend-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  cd:
+    name: Publish and update GitOps
+    runs-on: ubuntu-latest
+
+    needs:
+      - detect-environment
+      - image
+
+    if: needs.detect-environment.outputs.deploy == 'true'
+
+    permissions:
+      contents: read
+      packages: write
+
+    environment:
+      name: ${{ needs.detect-environment.outputs.environment }}
+
+    concurrency:
+      group: frontend-delivery-${{ needs.detect-environment.outputs.environment }}
+      cancel-in-progress: false
+
+    timeout-minutes: 20
+
+    env:
+      DEPLOY_ENV: ${{ needs.detect-environment.outputs.environment }}
+      IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+      GITOPS_REPOSITORY: ${{ vars.GITOPS_REPOSITORY }}
+      GITOPS_BRANCH: ${{ vars.GITOPS_BRANCH }}
+      GITOPS_VALUES_FILE: ${{ vars.GITOPS_VALUES_FILE }}
+
+    steps:
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          : "${IMAGE_NAME:?Missing IMAGE_NAME}"
+          : "${GITOPS_REPOSITORY:?Missing GITOPS_REPOSITORY}"
+          : "${GITOPS_BRANCH:?Missing GITOPS_BRANCH}"
+          : "${GITOPS_VALUES_FILE:?Missing GITOPS_VALUES_FILE}"
+
+          case "$DEPLOY_ENV" in
+            staging|production) ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPOSITORY }}
+          ref: ${{ env.GITOPS_BRANCH }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+
+      - name: Validate GitOps values
+        working-directory: gitops
+        run: |
+          set -Eeuo pipefail
+
+          test -f "$GITOPS_VALUES_FILE"
+
+          command -v yq
+
+          yq -e \
+            '.image.repository != null and .image.tag != null' \
+            "$GITOPS_VALUES_FILE"
+
+      - name: Download validated image
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-image
+
+      - name: Load validated image
+        run: gzip -dc frontend-image.tar.gz | docker load
+
+      - name: Generate image metadata
+        id: metadata
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          REPOSITORY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          TAG="${DEPLOY_ENV}-${GITHUB_SHA}"
+
+          echo "repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "reference=$REPOSITORY:$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish image
+        env:
+          IMAGE_REFERENCE: ${{ steps.metadata.outputs.reference }}
+        run: |
+          docker tag "$LOCAL_IMAGE" "$IMAGE_REFERENCE"
+          docker push "$IMAGE_REFERENCE"
+
+      - name: Update GitOps values
+        working-directory: gitops
+        env:
+          IMAGE_REPOSITORY: ${{ steps.metadata.outputs.repository }}
+          IMAGE_TAG: ${{ steps.metadata.outputs.tag }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          yq -i '
+            .image.repository = strenv(IMAGE_REPOSITORY) |
+            .image.tag = strenv(IMAGE_TAG)
+          ' "$GITOPS_VALUES_FILE"
+
+          git diff --check
+          git diff -- "$GITOPS_VALUES_FILE"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "$GITOPS_VALUES_FILE"
+
+          if git diff --cached --quiet; then
+            echo "GitOps already references this image"
+            exit 0
+          fi
+
+          git commit \
+            -m "deploy(frontend): update ${DEPLOY_ENV} to ${IMAGE_TAG}"
+
+          for attempt in 1 2 3 4 5; do
+            git fetch origin "$GITOPS_BRANCH"
+
+            if ! git rebase "origin/$GITOPS_BRANCH"; then
+              git rebase --abort
+              exit 1
+            fi
+
+            if git push origin "HEAD:refs/heads/${GITOPS_BRANCH}"; then
+              exit 0
+            fi
+
+            sleep $((attempt * 3))
+          done
+
+          echo "GitOps push failed after five attempts"
+          exit 1
+
+      - name: Deployment summary
+        env:
+          IMAGE_REFERENCE: ${{ steps.metadata.outputs.reference }}
+        run: |
+          {
+            echo "## Frontend delivery"
+            echo "- Environment: $DEPLOY_ENV"
+            echo "- Source commit: $GITHUB_SHA"
+            echo "- Image: $IMAGE_REFERENCE"
+            echo "- GitOps repository: $GITOPS_REPOSITORY"
+            echo "- GitOps values: $GITOPS_VALUES_FILE"
+            echo "- Deployment controller: Argo CD"
+          } >> "$GITHUB_STEP_SUMMARY"

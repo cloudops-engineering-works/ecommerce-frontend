@@ -2,14 +2,17 @@ import type {TadaDocumentNode} from 'gql.tada';
 import {print} from 'graphql';
 import {getAuthToken} from './auth-token';
 
-const VENDURE_API_URL = process.env.VENDURE_SHOP_API_URL || process.env.NEXT_PUBLIC_VENDURE_SHOP_API_URL;
-const VENDURE_CHANNEL_TOKEN = process.env.VENDURE_CHANNEL_TOKEN || process.env.NEXT_PUBLIC_VENDURE_CHANNEL_TOKEN || '__default_channel__';
-const VENDURE_AUTH_TOKEN_HEADER = process.env.VENDURE_AUTH_TOKEN_HEADER || 'vendure-auth-token';
-const VENDURE_CHANNEL_TOKEN_HEADER = process.env.VENDURE_CHANNEL_TOKEN_HEADER || 'vendure-token';
+import {
+    getVendureApiUrl,
+    getVendureRequestTimeout,
+    getVendureChannelToken,
+} from './runtime-config';
 
-if (!VENDURE_API_URL) {
-    throw new Error('VENDURE_SHOP_API_URL or NEXT_PUBLIC_VENDURE_SHOP_API_URL environment variable is not set');
-}
+const VENDURE_AUTH_TOKEN_HEADER =
+    process.env.VENDURE_AUTH_TOKEN_HEADER || 'vendure-auth-token';
+
+const VENDURE_CHANNEL_TOKEN_HEADER =
+    process.env.VENDURE_CHANNEL_TOKEN_HEADER || 'vendure-token';
 
 interface VendureRequestOptions {
     token?: string;
@@ -69,9 +72,9 @@ export async function query<TResult, TVariables>(
     }
 
     // Set the channel token header (use provided channelToken or default)
-    headers[VENDURE_CHANNEL_TOKEN_HEADER] = channelToken || VENDURE_CHANNEL_TOKEN;
+    headers[VENDURE_CHANNEL_TOKEN_HEADER] = channelToken || getVendureChannelToken();
 
-    const url = new URL(VENDURE_API_URL!);
+    const url = getVendureApiUrl();
     if (languageCode) {
         url.searchParams.set('languageCode', languageCode);
     }
@@ -81,6 +84,13 @@ export async function query<TResult, TVariables>(
 
     const response = await fetch(url.toString(), {
         ...fetchOptions,
+        signal: fetchOptions?.signal
+            ? AbortSignal.any([
+                fetchOptions.signal,
+                AbortSignal.timeout(getVendureRequestTimeout()),
+            ])
+            : AbortSignal.timeout(getVendureRequestTimeout()),
+        ...(authToken ? {cache: 'no-store' as const} : {}),
         method: 'POST',
         headers,
         body: JSON.stringify({
