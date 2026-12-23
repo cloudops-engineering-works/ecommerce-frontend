@@ -134,3 +134,5 @@ Product images from a backend on `localhost` will not load in this production
 image (see above); use `npm run dev` for that.
 
 More about the starter's structure: [`docs/architecture.md`](docs/architecture.md).
+
+<!-- Frontend CI pipeline validation -->
